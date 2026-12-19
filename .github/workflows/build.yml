@@ -119,8 +119,8 @@ jobs:
           check build/xmltree.txt "android.intent.action.BOOT_COMPLETED"
           check build/xmltree.txt "android.permission.BIND_JOB_SERVICE"
           check build/xmltree.txt "android.permission.BIND_ACCESSIBILITY_SERVICE"
-          check build/xmltree.txt "com.gelab.adbkeeper.KeeperA11yService"
-          check build/xmltree.txt "accessibility_service_config"
+          check build/xmltree.txt ".KeeperA11yService"
+          check build/xmltree.txt "android.accessibilityservice.AccessibilityService"
           check build/xmltree.txt "mitv.intent.action.STARTAPPS_PRIORITY_NORMAL"
           check build/xmltree.txt "android.intent.action.USER_PRESENT"
           sha256sum adbkeeper.apk | tee adbkeeper.apk.sha256
