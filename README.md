@@ -13,8 +13,9 @@ https://github.com/KrystalQAQ/adbkeeper/releases/download/latest/adbkeeper.apk
 ```sh
 adb install -r adbkeeper.apk
 adb shell pm grant com.gelab.adbkeeper android.permission.WRITE_SECURE_SETTINGS
-# 装完在电视上打开一次应用（解除 stopped 状态，否则收不到开机广播）
-adb shell am start -n com.gelab.adbkeeper/.MainActivity
+# 开启无障碍兜底服务（组件名也可在电视设置的无障碍列表中看到）
+adb shell settings put secure enabled_accessibility_services com.gelab.adbkeeper/com.gelab.adbkeeper.KeeperA11yService
+adb shell settings put secure accessibility_enabled 1
 ```
 
 测试恢复逻辑：
@@ -28,7 +29,8 @@ adb logcat -s ADBKeeper
 
 | 组件 | 作用 |
 | --- | --- |
-| `BootReceiver` | `BOOT_COMPLETED` 后立即把 `adb_enabled`、`development_settings_enabled` 写为 1，并在 15s / 45s / 120s 复查（JobScheduler 一次性任务 + AlarmManager 双保险） |
+| `BootReceiver` | 收到 `BOOT_COMPLETED`、小米 `STARTAPPS_PRIORITY_NORMAL`、Quick Boot 等广播后恢复设置，安排 15s / 45s / 120s 及每 60s 共 10 次复查 |
+| `KeeperA11yService` | 组件 `com.gelab.adbkeeper/.KeeperA11yService`；系统绑定后立即恢复并调度守护，也监听 `SCREEN_ON`、`USER_PRESENT` 和 `adb_enabled` 变化 |
 | `KeeperJobService` | 周期 15 分钟（`setPersisted(true)`）检查并恢复 |
 | `EnsureReceiver` | 导出，action `com.gelab.adbkeeper.action.ENSURE`，收到即执行一次恢复 |
 | `MainActivity` | LEANBACK + LAUNCHER 入口，显示状态，「立即恢复」「重新调度守护」 |

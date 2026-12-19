@@ -21,18 +21,25 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/** Shared restore + scheduling logic used by every component. */
+/** Shared restore + trigger + scheduling logic used by every component. Never starts an Activity. */
 final class Keeper {
     static final String TAG = "ADBKeeper";
     static final String PREFS = "keeper";
     static final String ACTION_ENSURE = "com.gelab.adbkeeper.action.ENSURE";
+    static final String ACTION_MITV_STARTAPPS = "mitv.intent.action.STARTAPPS_PRIORITY_NORMAL";
+    static final String ACTION_QUICKBOOT = "android.intent.action.QUICKBOOT_POWERON";
+    static final String TRIGGER_A11Y = "a11y";
     static final String EXTRA_SOURCE = "src";
     static final String PERM_WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS";
+    static final String SECURE_ENABLED_A11Y = "enabled_accessibility_services";
 
     static final int JOB_PERIODIC = 1;
     static final int JOB_BOOT_BASE = 100;
+    static final int ALARM_BURST_BASE = 200;
     static final long PERIOD_MS = 15L * 60L * 1000L;
     static final long[] BOOT_RECHECK_MS = {15000L, 45000L, 120000L};
+    static final long BURST_INTERVAL_MS = 60000L;
+    static final int BURST_COUNT = 10;
 
     static final String K_LAST_CHECK = "last_check";
     static final String K_LAST_CHECK_SRC = "last_check_src";
@@ -45,6 +52,10 @@ final class Keeper {
     static final String K_FAIL_COUNT = "fail_count";
     static final String K_LAST_BOOT = "last_boot";
     static final String K_LAST_BOOT_ACTION = "last_boot_action";
+    static final String K_LAST_TRIGGER = "last_trigger";
+    static final String K_LAST_TRIGGER_TIME = "last_trigger_time";
+    static final String K_A11Y_CONNECTED = "a11y_connected";
+    static final String K_LAST_ALARM_MODE = "last_alarm_mode";
 
     private Keeper() {
     }
@@ -62,9 +73,43 @@ final class Keeper {
         return c.checkCallingOrSelfPermission(PERM_WRITE_SECURE) == PackageManager.PERMISSION_GRANTED;
     }
 
+    static boolean isBootTrigger(String t) {
+        return Intent.ACTION_BOOT_COMPLETED.equals(t)
+                || ACTION_QUICKBOOT.equals(t)
+                || "com.htc.intent.action.QUICKBOOT_POWERON".equals(t)
+                || ACTION_MITV_STARTAPPS.equals(t)
+                || TRIGGER_A11Y.equals(t);
+    }
+
     /**
-     * Makes sure adb_enabled and development_settings_enabled are 1.
-     * Records check / restore / failure details to SharedPreferences.
+     * Entry point for every trigger (broadcasts, a11y connect, screen on...).
+     * Records the source, restores once, and for boot-type triggers schedules the re-check series.
+     */
+    static String onTrigger(Context c, String trigger) {
+        if (trigger == null) {
+            trigger = "unknown";
+        }
+        long now = System.currentTimeMillis();
+        boolean boot = isBootTrigger(trigger);
+        SharedPreferences.Editor e = prefs(c).edit()
+                .putString(K_LAST_TRIGGER, trigger)
+                .putLong(K_LAST_TRIGGER_TIME, now);
+        if (boot) {
+            e.putString(K_LAST_BOOT_ACTION, trigger).putLong(K_LAST_BOOT, now);
+        }
+        e.commit();
+        Log.i(TAG, "[trigger:" + trigger + "]" + (boot ? " boot-type" : ""));
+        String r = ensure(c, "trigger:" + trigger);
+        if (boot) {
+            scheduleBootRechecks(c);
+            schedulePeriodic(c);
+        }
+        return r;
+    }
+
+    /**
+     * Makes sure adb_enabled and development_settings_enabled are 1. Records check / restore /
+     * failure details to SharedPreferences. Idempotent.
      */
     static synchronized String ensure(Context c, String source) {
         ContentResolver cr = c.getContentResolver();
@@ -108,6 +153,7 @@ final class Keeper {
             result = "写入失败（" + re.getClass().getSimpleName() + "）：" + re.getMessage();
             recordError(e, p, now, result);
         }
+
         e.putString(K_LAST_CHECK_RESULT, result);
         e.commit(); // synchronous: the process may be killed right after a receiver/job returns
         Log.i(TAG, "[" + source + "] " + result);
@@ -120,12 +166,29 @@ final class Keeper {
                 .putInt(K_FAIL_COUNT, p.getInt(K_FAIL_COUNT, 0) + 1);
     }
 
-    static void markBoot(Context c, String action) {
-        prefs(c).edit()
-                .putLong(K_LAST_BOOT, System.currentTimeMillis())
-                .putString(K_LAST_BOOT_ACTION, action)
-                .commit();
+    // ---------------------------------------------------------------- accessibility
+
+    static ComponentName a11yComponent(Context c) {
+        return new ComponentName(c, KeeperA11yService.class);
     }
+
+    /** True when our service is listed in Settings.Secure enabled_accessibility_services. */
+    static boolean isA11yEnabled(Context c) {
+        String list = Settings.Secure.getString(c.getContentResolver(), SECURE_ENABLED_A11Y);
+        if (list == null || list.length() == 0) {
+            return false;
+        }
+        ComponentName me = a11yComponent(c);
+        for (String item : list.split(":")) {
+            ComponentName cn = ComponentName.unflattenFromString(item.trim());
+            if (me.equals(cn)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- scheduling
 
     /** Periodic 15-minute persisted job. Re-scheduling replaces the existing job with the same id. */
     static boolean schedulePeriodic(Context c) {
@@ -165,38 +228,81 @@ final class Keeper {
         return false;
     }
 
+    static boolean canExactAlarm(Context c) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            return false;
+        }
+        return Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms();
+    }
+
+    /** Exact-while-idle when allowed, otherwise falls back to an inexact alarm. Returns the mode used. */
+    private static String setAlarm(Context c, AlarmManager am, long triggerElapsed, PendingIntent pi) {
+        try {
+            if (canExactAlarm(c)) {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerElapsed, pi);
+                } else {
+                    am.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerElapsed, pi);
+                }
+                return "exact";
+            }
+        } catch (SecurityException se) {
+            Log.w(TAG, "exact alarm denied, falling back: " + se.getMessage());
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerElapsed, pi);
+        } else {
+            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerElapsed, pi);
+        }
+        return "inexact";
+    }
+
+    private static PendingIntent ensureIntent(Context c, int requestCode, String src) {
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        Intent it = new Intent(c, EnsureReceiver.class)
+                .setAction(ACTION_ENSURE)
+                .putExtra(EXTRA_SOURCE, src);
+        return PendingIntent.getBroadcast(c, requestCode, it, flags);
+    }
+
     /**
-     * Re-checks 15s / 45s / 120s after boot. Uses both one-off jobs and inexact alarms;
-     * ensure() is idempotent, so a duplicate run is harmless and either path alone is enough.
+     * After a boot-type trigger: re-checks at 15s / 45s / 120s (one-off jobs + alarms) and a burst of
+     * 10 alarm re-checks, one every 60s. Same request codes / job ids, so a later trigger replaces
+     * the series instead of stacking it. ensure() is idempotent.
      */
     static void scheduleBootRechecks(Context c) {
         JobScheduler js = (JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= 23) {
-            piFlags |= PendingIntent.FLAG_IMMUTABLE;
-        }
+        long base = SystemClock.elapsedRealtime();
+        String mode = "none";
         for (int i = 0; i < BOOT_RECHECK_MS.length; i++) {
             long delay = BOOT_RECHECK_MS[i];
             String src = "boot+" + (delay / 1000L) + "s";
             if (js != null) {
                 PersistableBundle extras = new PersistableBundle();
                 extras.putString(EXTRA_SOURCE, src + "(job)");
-                JobInfo info = new JobInfo.Builder(JOB_BOOT_BASE + i, new ComponentName(c, KeeperJobService.class))
+                js.schedule(new JobInfo.Builder(JOB_BOOT_BASE + i, new ComponentName(c, KeeperJobService.class))
                         .setMinimumLatency(delay)
                         .setOverrideDeadline(delay + 5000L)
                         .setExtras(extras)
-                        .build();
-                js.schedule(info);
+                        .build());
             }
             if (am != null) {
-                Intent it = new Intent(c, EnsureReceiver.class)
-                        .setAction(ACTION_ENSURE)
-                        .putExtra(EXTRA_SOURCE, src + "(alarm)");
-                PendingIntent pi = PendingIntent.getBroadcast(c, JOB_BOOT_BASE + i, it, piFlags);
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delay, pi);
+                mode = setAlarm(c, am, base + delay, ensureIntent(c, JOB_BOOT_BASE + i, src + "(alarm)"));
             }
         }
+        if (am != null) {
+            for (int n = 1; n <= BURST_COUNT; n++) {
+                String src = "burst " + n + "/" + BURST_COUNT;
+                mode = setAlarm(c, am, base + n * BURST_INTERVAL_MS, ensureIntent(c, ALARM_BURST_BASE + n, src));
+            }
+        }
+        prefs(c).edit().putString(K_LAST_ALARM_MODE, mode).commit();
+        Log.i(TAG, "boot re-checks scheduled, alarm mode=" + mode);
     }
 
     static String fmt(long t) {

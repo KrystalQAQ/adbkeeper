@@ -115,7 +115,13 @@ public class MainActivity extends Activity {
         sb.append("上次恢复：").append(Keeper.fmt(p.getLong(Keeper.K_LAST_RESTORE, 0)))
                 .append(suffix(p.getString(Keeper.K_LAST_RESTORE_SRC, null))).append('\n');
         sb.append("累计恢复次数：").append(p.getInt(Keeper.K_RESTORE_COUNT, 0)).append('\n');
-        sb.append("上次开机广播：").append(Keeper.fmt(p.getLong(Keeper.K_LAST_BOOT, 0))).append('\n');
+        sb.append("上次触发来源：").append(p.getString(Keeper.K_LAST_TRIGGER, "从未")).append("（")
+                .append(Keeper.fmt(p.getLong(Keeper.K_LAST_TRIGGER_TIME, 0))).append("）\n");
+        sb.append("收到的开机触发（最近一次）：")
+                .append(p.getString(Keeper.K_LAST_BOOT_ACTION, "从未")).append("（")
+                .append(Keeper.fmt(p.getLong(Keeper.K_LAST_BOOT, 0))).append("）\n");
+        sb.append("无障碍服务：").append(Keeper.isA11yEnabled(this) ? "已开启" : "未开启").append('\n');
+        sb.append("开机复查闹钟：").append(p.getString(Keeper.K_LAST_ALARM_MODE, "未调度")).append('\n');
         sb.append("写入失败次数：").append(p.getInt(Keeper.K_FAIL_COUNT, 0));
         statusView.setText(sb.toString());
 

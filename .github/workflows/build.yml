@@ -114,9 +114,15 @@ jobs:
           check build/badging.txt "launchable-activity: name='com.gelab.adbkeeper.MainActivity'"
           check build/permissions.txt "android.permission.WRITE_SECURE_SETTINGS"
           check build/permissions.txt "android.permission.RECEIVE_BOOT_COMPLETED"
+          check build/permissions.txt "android.permission.USE_EXACT_ALARM"
           check build/xmltree.txt "com.gelab.adbkeeper.action.ENSURE"
           check build/xmltree.txt "android.intent.action.BOOT_COMPLETED"
           check build/xmltree.txt "android.permission.BIND_JOB_SERVICE"
+          check build/xmltree.txt "android.permission.BIND_ACCESSIBILITY_SERVICE"
+          check build/xmltree.txt "com.gelab.adbkeeper.KeeperA11yService"
+          check build/xmltree.txt "accessibility_service_config"
+          check build/xmltree.txt "mitv.intent.action.STARTAPPS_PRIORITY_NORMAL"
+          check build/xmltree.txt "android.intent.action.USER_PRESENT"
           sha256sum adbkeeper.apk | tee adbkeeper.apk.sha256
           echo "size: $(stat -c %s adbkeeper.apk) bytes"
 
