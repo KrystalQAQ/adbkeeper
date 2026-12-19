@@ -3,5 +3,5 @@
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:canRetrieveWindowContent="false"
-    android:description="@string/a11y_description"
+    android:description="@string/adbkeeper_a11y_description"
     android:notificationTimeout="100" />

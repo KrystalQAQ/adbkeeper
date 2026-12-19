@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="a11y_description">开机后由系统自动启动，把 ADB 调试（adb_enabled）恢复为 1。不读取屏幕内容，不弹出任何界面。</string>
+    <string name="adbkeeper_a11y_description">开机后由系统自动启动，把 ADB 调试（adb_enabled）恢复为 1。不读取屏幕内容，不弹出任何界面。</string>
 </resources>
