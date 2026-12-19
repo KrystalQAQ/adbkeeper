@@ -1,0 +1,165 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_TOOLS_VERSION: "34.0.0"
+      PLATFORM: "android-34"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK platform and build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;${PLATFORM}" "build-tools;${BUILD_TOOLS_VERSION}"
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "BT=$SDK/build-tools/$BUILD_TOOLS_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$SDK/platforms/$PLATFORM/android.jar" >> "$GITHUB_ENV"
+
+      - name: Build unsigned APK (aapt2 + javac + d8, no Gradle)
+        run: |
+          set -euxo pipefail
+          ls -l "$ANDROID_JAR" "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner"
+          rm -rf build && mkdir -p build/gen build/classes build/dex
+          "$BT/aapt2" compile --dir res -o build/res.zip
+          "$BT/aapt2" link -o build/unsigned.apk \
+            -I "$ANDROID_JAR" \
+            --manifest AndroidManifest.xml \
+            -R build/res.zip \
+            --java build/gen \
+            --version-code "${{ github.run_number }}" \
+            --version-name "1.0.${{ github.run_number }}"
+          find src build/gen -name '*.java' > build/sources.txt
+          cat build/sources.txt
+          javac -encoding UTF-8 --release 8 -Xlint:-options \
+            -classpath "$ANDROID_JAR" -d build/classes @build/sources.txt
+          find build/classes -name '*.class' > build/classes.txt
+          "$BT/d8" --release --min-api 21 --lib "$ANDROID_JAR" \
+            --output build/dex $(cat build/classes.txt)
+          (cd build/dex && zip -X ../unsigned.apk classes.dex)
+          "$BT/zipalign" -p -f 4 build/unsigned.apk build/aligned.apk
+          "$BT/zipalign" -c -p 4 build/aligned.apk
+
+      - name: Prepare keystore and sign
+        id: sign
+        env:
+          KS_B64: ${{ secrets.ADBKEEPER_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ADBKEEPER_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export STOREPASS="${KS_PASS:-adbkeeper}"
+          generated=false
+          if [ -n "${KS_B64:-}" ]; then
+            echo "Using keystore from secret ADBKEEPER_KEYSTORE_B64"
+            echo "$KS_B64" | base64 -d > build/adbkeeper.jks
+          elif [ -f keystore/adbkeeper.jks ]; then
+            echo "Using keystore/adbkeeper.jks from repo"
+            cp keystore/adbkeeper.jks build/adbkeeper.jks
+          else
+            echo "No keystore found: generating a new one (uploaded as artifact 'keystore')"
+            keytool -genkeypair -v -keystore build/adbkeeper.jks -storetype PKCS12 \
+              -alias adbkeeper -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass "$STOREPASS" -keypass "$STOREPASS" \
+              -dname "CN=ADB Keeper, OU=gelab, O=gelab, C=CN"
+            generated=true
+            mkdir -p keystore-out
+            cp build/adbkeeper.jks keystore-out/adbkeeper.jks
+            printf 'alias: adbkeeper\ntype: PKCS12\npassword: value of secret ADBKEEPER_KEYSTORE_PASSWORD, or "adbkeeper" if unset\n' > keystore-out/README.txt
+          fi
+          echo "generated=$generated" >> "$GITHUB_OUTPUT"
+          "$BT/apksigner" sign --ks build/adbkeeper.jks --ks-key-alias adbkeeper \
+            --ks-pass env:STOREPASS --key-pass env:STOREPASS \
+            --out adbkeeper.apk build/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs adbkeeper.apk
+
+      - name: Verify APK (aapt dump evidence + assertions)
+        run: |
+          set -euo pipefail
+          AAPT="$BT/aapt"
+          echo "===== aapt dump badging ====="
+          "$AAPT" dump badging adbkeeper.apk | tee build/badging.txt
+          echo "===== aapt dump permissions ====="
+          "$AAPT" dump permissions adbkeeper.apk | tee build/permissions.txt
+          echo "===== aapt dump xmltree AndroidManifest.xml ====="
+          "$AAPT" dump xmltree adbkeeper.apk AndroidManifest.xml | tee build/xmltree.txt
+          check() { grep -qF -- "$2" "$1" || { echo "::error::missing in $1: $2"; exit 1; }; echo "OK: $2"; }
+          check build/badging.txt "package: name='com.gelab.adbkeeper'"
+          check build/badging.txt "sdkVersion:'21'"
+          check build/badging.txt "targetSdkVersion:'33'"
+          check build/badging.txt "compileSdkVersion='34'"
+          check build/badging.txt "leanback-launchable-activity: name='com.gelab.adbkeeper.MainActivity'"
+          check build/badging.txt "launchable-activity: name='com.gelab.adbkeeper.MainActivity'"
+          check build/permissions.txt "android.permission.WRITE_SECURE_SETTINGS"
+          check build/permissions.txt "android.permission.RECEIVE_BOOT_COMPLETED"
+          check build/xmltree.txt "com.gelab.adbkeeper.action.ENSURE"
+          check build/xmltree.txt "android.intent.action.BOOT_COMPLETED"
+          check build/xmltree.txt "android.permission.BIND_JOB_SERVICE"
+          sha256sum adbkeeper.apk | tee adbkeeper.apk.sha256
+          echo "size: $(stat -c %s adbkeeper.apk) bytes"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adbkeeper-apk
+          path: |
+            adbkeeper.apk
+            adbkeeper.apk.sha256
+            build/badging.txt
+            build/permissions.txt
+            build/xmltree.txt
+
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.generated == 'true'
+        with:
+          name: keystore
+          path: keystore-out/
+          retention-days: 30
+
+      - name: Publish release 'latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SHA256=$(cut -d' ' -f1 adbkeeper.apk.sha256)
+          SIZE=$(stat -c %s adbkeeper.apk)
+          {
+            echo "ADB 守护 build #${{ github.run_number }} (commit ${GITHUB_SHA::7})"
+            echo
+            echo "- sha256: \`$SHA256\`"
+            echo "- size: $SIZE bytes"
+            echo
+            echo '```'
+            echo 'adb install -r adbkeeper.apk'
+            echo 'adb shell pm grant com.gelab.adbkeeper android.permission.WRITE_SECURE_SETTINGS'
+            echo '```'
+          } > build/notes.md
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          if gh release view latest > /dev/null 2>&1; then
+            gh release edit latest --title "ADB 守护 (latest)" --notes-file build/notes.md
+            gh release upload latest adbkeeper.apk adbkeeper.apk.sha256 --clobber
+          else
+            gh release create latest adbkeeper.apk adbkeeper.apk.sha256 \
+              --title "ADB 守护 (latest)" --notes-file build/notes.md --latest
+          fi
+          echo "Download: https://github.com/${GH_REPO}/releases/download/latest/adbkeeper.apk"
