@@ -59,6 +59,12 @@ jobs:
           find build/classes -name '*.class' > build/classes.txt
           "$BT/d8" --release --min-api 21 --lib "$ANDROID_JAR" \
             --output build/dex $(cat build/classes.txt)
+          strings build/dex/classes*.dex > build/dex-strings.txt
+          grep -qF 'android.intent.action.SCREEN_ON' build/dex-strings.txt
+          grep -qF 'android.intent.action.SCREEN_OFF' build/dex-strings.txt
+          grep -qF 'android.intent.action.USER_PRESENT' build/dex-strings.txt
+          grep -qF 'com.gelab.adbkeeper.action.SCREEN_RECHECK' build/dex-strings.txt
+          grep -qF 'screen-on' build/dex-strings.txt
           (cd build/dex && zip -X ../unsigned.apk classes.dex)
           "$BT/zipalign" -p -f 4 build/unsigned.apk build/aligned.apk
           "$BT/zipalign" -c -p 4 build/aligned.apk
@@ -123,6 +129,7 @@ jobs:
           check build/xmltree.txt "android.accessibilityservice.AccessibilityService"
           check build/xmltree.txt "mitv.intent.action.STARTAPPS_PRIORITY_NORMAL"
           check build/xmltree.txt "android.intent.action.USER_PRESENT"
+          echo "OK: DEX contains SCREEN_ON / SCREEN_OFF / USER_PRESENT and screen-on recheck chain"
           sha256sum adbkeeper.apk | tee adbkeeper.apk.sha256
           echo "size: $(stat -c %s adbkeeper.apk) bytes"
 

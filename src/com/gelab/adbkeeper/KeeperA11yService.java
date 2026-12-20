@@ -17,7 +17,7 @@ import android.view.accessibility.AccessibilityEvent;
 /**
  * Fallback that needs no broadcast: the system binds enabled accessibility services by itself after boot.
  * While bound it also watches adb_enabled (restores the moment it flips to 0) and listens for
- * SCREEN_ON / USER_PRESENT, which can only be received by runtime-registered receivers.
+ * SCREEN_ON / SCREEN_OFF / USER_PRESENT, which can only be received by runtime-registered receivers.
  * Does not read window content and never starts an Activity.
  */
 public class KeeperA11yService extends AccessibilityService {
@@ -31,13 +31,18 @@ public class KeeperA11yService extends AccessibilityService {
     private long lastEventCheck;
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        registerHooks();
+    }
+
+    @Override
     public void onServiceConnected() {
         super.onServiceConnected();
         connected = true;
         Keeper.prefs(this).edit().putLong(Keeper.K_A11Y_CONNECTED, System.currentTimeMillis()).commit();
         lastEventCheck = SystemClock.elapsedRealtime();
         Keeper.onTrigger(this, Keeper.TRIGGER_A11Y);
-        registerHooks();
     }
 
     private void registerHooks() {
@@ -45,14 +50,24 @@ public class KeeperA11yService extends AccessibilityService {
             screenReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    Keeper.onTrigger(context, intent.getAction());
+                    String action = intent == null ? null : intent.getAction();
+                    if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                        Keeper.cancelScreenRechecks(context);
+                    } else if (Intent.ACTION_SCREEN_ON.equals(action)
+                            || Intent.ACTION_USER_PRESENT.equals(action)) {
+                        Keeper.markScreenWake(context, action);
+                        Keeper.ensure(context, "screen-on");
+                        Keeper.scheduleScreenRecheck(context, 1);
+                    }
                 }
             };
             IntentFilter f = new IntentFilter();
             f.addAction(Intent.ACTION_SCREEN_ON);
+            f.addAction(Intent.ACTION_SCREEN_OFF);
             f.addAction(Intent.ACTION_USER_PRESENT);
             try {
                 registerReceiver(screenReceiver, f);
+                Log.i(Keeper.TAG, "screen receiver registered in onCreate");
             } catch (RuntimeException re) {
                 Log.w(Keeper.TAG, "registerReceiver failed: " + re);
                 screenReceiver = null;

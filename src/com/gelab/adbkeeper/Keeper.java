@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -26,6 +27,7 @@ final class Keeper {
     static final String TAG = "ADBKeeper";
     static final String PREFS = "keeper";
     static final String ACTION_ENSURE = "com.gelab.adbkeeper.action.ENSURE";
+    static final String ACTION_SCREEN_RECHECK = "com.gelab.adbkeeper.action.SCREEN_RECHECK";
     static final String ACTION_MITV_STARTAPPS = "mitv.intent.action.STARTAPPS_PRIORITY_NORMAL";
     static final String ACTION_QUICKBOOT = "android.intent.action.QUICKBOOT_POWERON";
     static final String TRIGGER_A11Y = "a11y";
@@ -36,10 +38,13 @@ final class Keeper {
     static final int JOB_PERIODIC = 1;
     static final int JOB_BOOT_BASE = 100;
     static final int ALARM_BURST_BASE = 200;
+    static final int ALARM_SCREEN_RECHECK = 300;
     static final long PERIOD_MS = 15L * 60L * 1000L;
     static final long[] BOOT_RECHECK_MS = {15000L, 45000L, 120000L};
     static final long BURST_INTERVAL_MS = 60000L;
     static final int BURST_COUNT = 10;
+    static final long SCREEN_RECHECK_INTERVAL_MS = 60000L;
+    static final int SCREEN_RECHECK_COUNT = 20;
 
     static final String K_LAST_CHECK = "last_check";
     static final String K_LAST_CHECK_SRC = "last_check_src";
@@ -56,6 +61,8 @@ final class Keeper {
     static final String K_LAST_TRIGGER_TIME = "last_trigger_time";
     static final String K_A11Y_CONNECTED = "a11y_connected";
     static final String K_LAST_ALARM_MODE = "last_alarm_mode";
+    static final String K_LAST_SCREEN_WAKE = "last_screen_wake";
+    static final String K_LAST_SCREEN_WAKE_SRC = "last_screen_wake_src";
 
     private Keeper() {
     }
@@ -105,6 +112,17 @@ final class Keeper {
             schedulePeriodic(c);
         }
         return r;
+    }
+
+    static void markScreenWake(Context c, String action) {
+        long now = System.currentTimeMillis();
+        prefs(c).edit()
+                .putString(K_LAST_TRIGGER, action)
+                .putLong(K_LAST_TRIGGER_TIME, now)
+                .putLong(K_LAST_SCREEN_WAKE, now)
+                .putString(K_LAST_SCREEN_WAKE_SRC, "screen-on")
+                .commit();
+        Log.i(TAG, "[trigger:" + action + "] source=screen-on");
     }
 
     /**
@@ -267,6 +285,57 @@ final class Keeper {
                 .setAction(ACTION_ENSURE)
                 .putExtra(EXTRA_SOURCE, src);
         return PendingIntent.getBroadcast(c, requestCode, it, flags);
+    }
+
+    private static PendingIntent screenRecheckIntent(Context c, int step, boolean noCreate) {
+        int flags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+        if (noCreate) {
+            flags |= PendingIntent.FLAG_NO_CREATE;
+        } else {
+            flags |= PendingIntent.FLAG_UPDATE_CURRENT;
+        }
+        Intent it = new Intent(c, EnsureReceiver.class)
+                .setAction(ACTION_SCREEN_RECHECK)
+                .putExtra("screen_step", step);
+        return PendingIntent.getBroadcast(c, ALARM_SCREEN_RECHECK, it, flags);
+    }
+
+    static void scheduleScreenRecheck(Context c, int step) {
+        if (step < 1 || step > SCREEN_RECHECK_COUNT) {
+            return;
+        }
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            return;
+        }
+        String mode = setAlarm(c, am,
+                SystemClock.elapsedRealtime() + SCREEN_RECHECK_INTERVAL_MS,
+                screenRecheckIntent(c, step, false));
+        Log.i(TAG, "screen re-check " + step + "/" + SCREEN_RECHECK_COUNT + " scheduled, alarm mode=" + mode);
+    }
+
+    static void cancelScreenRechecks(Context c) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        PendingIntent pi = screenRecheckIntent(c, 1, true);
+        if (am != null && pi != null) {
+            am.cancel(pi);
+            pi.cancel();
+        }
+        Log.i(TAG, "screen re-check chain cancelled");
+    }
+
+    static void runScreenRecheck(Context c, int step) {
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        if (pm == null || !pm.isInteractive()) {
+            cancelScreenRechecks(c);
+            return;
+        }
+        ensure(c, "screen-on");
+        if (step < SCREEN_RECHECK_COUNT) {
+            scheduleScreenRecheck(c, step + 1);
+        } else {
+            Log.i(TAG, "screen re-check chain completed");
+        }
     }
 
     /**

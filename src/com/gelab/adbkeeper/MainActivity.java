@@ -117,6 +117,8 @@ public class MainActivity extends Activity {
         sb.append("累计恢复次数：").append(p.getInt(Keeper.K_RESTORE_COUNT, 0)).append('\n');
         sb.append("上次触发来源：").append(p.getString(Keeper.K_LAST_TRIGGER, "从未")).append("（")
                 .append(Keeper.fmt(p.getLong(Keeper.K_LAST_TRIGGER_TIME, 0))).append("）\n");
+        sb.append("上次屏幕唤醒触发：").append(Keeper.fmt(p.getLong(Keeper.K_LAST_SCREEN_WAKE, 0)))
+                .append("（来源 ").append(p.getString(Keeper.K_LAST_SCREEN_WAKE_SRC, "从未")).append("）\n");
         sb.append("收到的开机触发（最近一次）：")
                 .append(p.getString(Keeper.K_LAST_BOOT_ACTION, "从未")).append("（")
                 .append(Keeper.fmt(p.getLong(Keeper.K_LAST_BOOT, 0))).append("）\n");

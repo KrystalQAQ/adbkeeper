@@ -11,6 +11,10 @@ import android.content.Intent;
 public class EnsureReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent != null && Keeper.ACTION_SCREEN_RECHECK.equals(intent.getAction())) {
+            Keeper.runScreenRecheck(context, intent.getIntExtra("screen_step", 1));
+            return;
+        }
         String src = intent == null ? null : intent.getStringExtra(Keeper.EXTRA_SOURCE);
         if (src == null) {
             src = "broadcast";

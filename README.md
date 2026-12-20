@@ -30,7 +30,7 @@ adb logcat -s ADBKeeper
 | 组件 | 作用 |
 | --- | --- |
 | `BootReceiver` | 收到 `BOOT_COMPLETED`、小米 `STARTAPPS_PRIORITY_NORMAL`、Quick Boot 等广播后恢复设置，安排 15s / 45s / 120s 及每 60s 共 10 次复查 |
-| `KeeperA11yService` | 组件 `com.gelab.adbkeeper/.KeeperA11yService`；系统绑定后立即恢复并调度守护，也监听 `SCREEN_ON`、`USER_PRESENT` 和 `adb_enabled` 变化 |
+| `KeeperA11yService` | 组件 `com.gelab.adbkeeper/.KeeperA11yService`；系统绑定后立即恢复并调度守护，亮屏唤醒时立即恢复并链式复查 20 分钟，熄屏后取消；也监听 `adb_enabled` 变化 |
 | `KeeperJobService` | 周期 15 分钟（`setPersisted(true)`）检查并恢复 |
 | `EnsureReceiver` | 导出，action `com.gelab.adbkeeper.action.ENSURE`，收到即执行一次恢复 |
 | `MainActivity` | LEANBACK + LAUNCHER 入口，显示状态，「立即恢复」「重新调度守护」 |
