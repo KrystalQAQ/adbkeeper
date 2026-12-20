@@ -123,6 +123,10 @@ public class MainActivity extends Activity {
                 .append(p.getString(Keeper.K_LAST_BOOT_ACTION, "从未")).append("（")
                 .append(Keeper.fmt(p.getLong(Keeper.K_LAST_BOOT, 0))).append("）\n");
         sb.append("无障碍服务：").append(Keeper.isA11yEnabled(this) ? "已开启" : "未开启").append('\n');
+        sb.append("通知监听：").append(RevivalListener.isConnected() ? "已连接" : "未连接").append('\n');
+        sb.append("上次复活来源（revival）时间：")
+                .append(Keeper.fmt(p.getLong(Keeper.K_LAST_REVIVAL, 0)))
+                .append("（来源 ").append(p.getString(Keeper.K_LAST_REVIVAL_SRC, "从未")).append("）\n");
         sb.append("开机复查闹钟：").append(p.getString(Keeper.K_LAST_ALARM_MODE, "未调度")).append('\n');
         sb.append("写入失败次数：").append(p.getInt(Keeper.K_FAIL_COUNT, 0));
         statusView.setText(sb.toString());

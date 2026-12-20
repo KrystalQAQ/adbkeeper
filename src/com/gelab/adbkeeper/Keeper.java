@@ -18,9 +18,12 @@ import android.provider.Settings;
 import android.util.Log;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /** Shared restore + trigger + scheduling logic used by every component. Never starts an Activity. */
 final class Keeper {
@@ -63,6 +66,9 @@ final class Keeper {
     static final String K_LAST_ALARM_MODE = "last_alarm_mode";
     static final String K_LAST_SCREEN_WAKE = "last_screen_wake";
     static final String K_LAST_SCREEN_WAKE_SRC = "last_screen_wake_src";
+    static final String K_LAST_REVIVAL = "last_revival";
+    static final String K_LAST_REVIVAL_SRC = "last_revival_src";
+    static final String K_REVIVAL_CONNECTED = "revival_connected";
 
     private Keeper() {
     }
@@ -204,6 +210,58 @@ final class Keeper {
             }
         }
         return false;
+    }
+
+    /** Re-adds our accessibility service without overwriting other enabled services. */
+    static boolean ensureA11yServiceEnabled(Context c) {
+        ContentResolver cr = c.getContentResolver();
+        if (!hasWriteSecure(c)) {
+            Log.e(TAG, "revival cannot restore accessibility service: WRITE_SECURE_SETTINGS not granted");
+            return false;
+        }
+        ComponentName target = a11yComponent(c);
+        String flattened = target.flattenToString();
+        String current = Settings.Secure.getString(cr, SECURE_ENABLED_A11Y);
+        Set<String> entries = new LinkedHashSet<String>();
+        boolean found = false;
+        if (current != null && current.length() > 0) {
+            for (String raw : current.split(":")) {
+                String item = raw.trim();
+                if (item.length() == 0) {
+                    continue;
+                }
+                ComponentName parsed = ComponentName.unflattenFromString(item);
+                if (target.equals(parsed)) {
+                    if (!found) {
+                        entries.add(flattened);
+                        found = true;
+                    }
+                } else {
+                    entries.add(item);
+                }
+            }
+        }
+        if (!found) {
+            entries.add(flattened);
+        }
+        List<String> list = new ArrayList<String>(entries);
+        StringBuilder joined = new StringBuilder();
+        for (String item : list) {
+            if (joined.length() > 0) {
+                joined.append(':');
+            }
+            joined.append(item);
+        }
+        try {
+            Settings.Secure.putString(cr, SECURE_ENABLED_A11Y, joined.toString());
+            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+            boolean enabled = isA11yEnabled(c);
+            Log.i(TAG, "revival accessibility service restore -> " + enabled + ", entries=" + joined);
+            return enabled;
+        } catch (RuntimeException re) {
+            Log.e(TAG, "revival failed to restore accessibility service", re);
+            return false;
+        }
     }
 
     // ---------------------------------------------------------------- scheduling
